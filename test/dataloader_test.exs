@@ -166,6 +166,96 @@ defmodule DataloaderTest do
     end
   end
 
+  describe "a synchronous source that fails" do
+    setup do
+      loader =
+        Dataloader.new(get_policy: :tuples)
+        |> Dataloader.add_source(:test, Dataloader.KV.new(&query(&1, &2)))
+        |> Dataloader.load(:test, :users, "ben")
+
+      [loader: loader]
+    end
+
+    defp run_with_failing_source(loader, fun) do
+      loader
+      |> Dataloader.add_source(:failing, %Dataloader.FailingSource{fun: fun, async?: false})
+      |> Dataloader.load(:failing, :batch, 1)
+      |> Dataloader.run()
+    end
+
+    test "returns the exception and keeps the other sources when it raises", %{loader: loader} do
+      loader = run_with_failing_source(loader, fn -> raise "boom" end)
+
+      assert {:error, {%RuntimeError{message: "boom"}, [_ | _]}} =
+               Dataloader.get(loader, :failing, :batch, 1)
+
+      assert {:ok, [id: "ben", username: "Ben Wilson"]} ==
+               Dataloader.get(loader, :test, :users, "ben")
+    end
+
+    test "returns the reason when it exits", %{loader: loader} do
+      loader = run_with_failing_source(loader, fn -> exit(:boom) end)
+
+      assert {:error, :boom} == Dataloader.get(loader, :failing, :batch, 1)
+    end
+
+    test "returns the value when it throws", %{loader: loader} do
+      loader = run_with_failing_source(loader, fn -> throw(:boom) end)
+
+      assert {:error, {{:nocatch, :boom}, [_ | _]}} =
+               Dataloader.get(loader, :failing, :batch, 1)
+    end
+
+    test "only fails the batch that raised in a KV source", %{loader: loader} do
+      loader =
+        loader
+        |> Dataloader.add_source(:sync, Dataloader.KV.new(&query(&1, &2), async?: false))
+        |> Dataloader.load(:sync, :users, "ben")
+        |> Dataloader.load(:sync, :other, "explode")
+        |> Dataloader.run()
+
+      assert {:error, {%RuntimeError{message: "hell"}, _stacktrace}} =
+               Dataloader.get(loader, :sync, :other, "explode")
+
+      assert {:ok, [id: "ben", username: "Ben Wilson"]} ==
+               Dataloader.get(loader, :sync, :users, "ben")
+    end
+  end
+
+  test "a failed source still counts towards the dataloader timeout" do
+    failing_source = %Dataloader.FailingSource{fun: fn -> exit(:boom) end, timeout: 1_000}
+
+    # Run one at a time, the batches take 1.5s. That is within the dataloader
+    # timeout of 2s (the largest source timeout + 1s), but not within the 1.2s
+    # it would be without the failing source.
+    healthy_source =
+      Dataloader.KV.new(
+        fn _batch_key, ids ->
+          Process.sleep(150)
+          Map.new(ids, &{&1, &1})
+        end,
+        timeout: 200,
+        max_concurrency: 1
+      )
+
+    loader =
+      Dataloader.new(get_policy: :tuples)
+      |> Dataloader.add_source(:failing, failing_source)
+      |> Dataloader.add_source(:healthy, healthy_source)
+      |> Dataloader.load(:failing, :batch, 1)
+
+    {loader, _log} = with_log(fn -> Dataloader.run(loader) end)
+
+    assert {:error, :boom} == Dataloader.get(loader, :failing, :batch, 1)
+
+    loader =
+      1..10
+      |> Enum.reduce(loader, &Dataloader.load(&2, :healthy, {:batch, &1}, 1))
+      |> Dataloader.run()
+
+    assert {:ok, 1} == Dataloader.get(loader, :healthy, {:batch, 1}, 1)
+  end
+
   describe "get methods when configured to raise an error" do
     test "get/4 returns a value when successful", %{loader: loader} do
       result =

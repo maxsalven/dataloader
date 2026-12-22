@@ -186,8 +186,11 @@ defmodule Dataloader do
         async_source_results
         |> Stream.concat(sync_source_results)
         |> Stream.map(fn
-          {_source, {:ok, {name, source}}} -> {name, source}
-          {{name, _source}, {:error, reason}} -> {name, %Dataloader.FailedSource{reason: reason}}
+          {_source, {:ok, {name, source}}} ->
+            {name, source}
+
+          {{name, source}, {:error, reason}} ->
+            {name, %Dataloader.FailedSource{reason: reason, timeout: Source.timeout(source)}}
         end)
         |> Map.new()
 
@@ -365,8 +368,20 @@ defmodule Dataloader do
           {:exit, reason} -> {:error, reason}
         end)
       else
+        # Failures have the same shape as the exit reasons of the async tasks above
         Enum.map(items, fn item ->
-          {:ok, fun.(item)}
+          try do
+            {:ok, fun.(item)}
+          catch
+            :error, reason ->
+              {:error, {Exception.normalize(:error, reason, __STACKTRACE__), __STACKTRACE__}}
+
+            :exit, reason ->
+              {:error, reason}
+
+            :throw, value ->
+              {:error, {{:nocatch, value}, __STACKTRACE__}}
+          end
         end)
       end
 

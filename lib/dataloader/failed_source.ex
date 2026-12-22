@@ -7,11 +7,14 @@ defmodule Dataloader.FailedSource do
   `Dataloader.get_many/4` return or raise the failure per the `get_policy`.
   A failed source is not run again: its batches would only fail again and
   delay the rest of the load.
+
+  It keeps the timeout of the source it replaces, so that the dataloader timeout
+  stays the same for the other sources.
   """
 
-  defstruct [:reason]
+  defstruct [:reason, :timeout]
 
-  @type t :: %__MODULE__{reason: term}
+  @type t :: %__MODULE__{reason: term, timeout: number | nil}
 
   defimpl Dataloader.Source do
     def load(source, _batch_key, _item_key), do: source
@@ -24,7 +27,7 @@ defmodule Dataloader.FailedSource do
 
     def put(source, _batch_key, _item_key, _item), do: source
 
-    def timeout(_source), do: nil
+    def timeout(source), do: source.timeout
 
     def async?(_source), do: false
   end
