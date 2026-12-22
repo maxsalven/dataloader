@@ -186,8 +186,11 @@ defmodule Dataloader do
         async_source_results
         |> Stream.concat(sync_source_results)
         |> Stream.map(fn
-          {_source, {:ok, {name, source}}} -> {name, source}
-          {{name, _source}, {:error, reason}} -> {name, %Dataloader.FailedSource{reason: reason}}
+          {_source, {:ok, {name, source}}} ->
+            {name, source}
+
+          {{name, source}, {:error, reason}} ->
+            {name, %Dataloader.FailedSource{reason: reason, timeout: Source.timeout(source)}}
         end)
         |> Map.new()
 

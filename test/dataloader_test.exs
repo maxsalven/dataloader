@@ -222,6 +222,40 @@ defmodule DataloaderTest do
     end
   end
 
+  test "a failed source still counts towards the dataloader timeout" do
+    failing_source = %Dataloader.FailingSource{fun: fn -> exit(:boom) end, timeout: 1_000}
+
+    # Run one at a time, the batches take 1.5s. That is within the dataloader
+    # timeout of 2s (the largest source timeout + 1s), but not within the 1.2s
+    # it would be without the failing source.
+    healthy_source =
+      Dataloader.KV.new(
+        fn _batch_key, ids ->
+          Process.sleep(150)
+          Map.new(ids, &{&1, &1})
+        end,
+        timeout: 200,
+        max_concurrency: 1
+      )
+
+    loader =
+      Dataloader.new(get_policy: :tuples)
+      |> Dataloader.add_source(:failing, failing_source)
+      |> Dataloader.add_source(:healthy, healthy_source)
+      |> Dataloader.load(:failing, :batch, 1)
+
+    {loader, _log} = with_log(fn -> Dataloader.run(loader) end)
+
+    assert {:error, :boom} == Dataloader.get(loader, :failing, :batch, 1)
+
+    loader =
+      1..10
+      |> Enum.reduce(loader, &Dataloader.load(&2, :healthy, {:batch, &1}, 1))
+      |> Dataloader.run()
+
+    assert {:ok, 1} == Dataloader.get(loader, :healthy, {:batch, 1}, 1)
+  end
+
   describe "get methods when configured to raise an error" do
     test "get/4 returns a value when successful", %{loader: loader} do
       result =
