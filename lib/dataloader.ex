@@ -365,8 +365,20 @@ defmodule Dataloader do
           {:exit, reason} -> {:error, reason}
         end)
       else
+        # Failures have the same shape as the exit reasons of the async tasks above
         Enum.map(items, fn item ->
-          {:ok, fun.(item)}
+          try do
+            {:ok, fun.(item)}
+          catch
+            :error, reason ->
+              {:error, {Exception.normalize(:error, reason, __STACKTRACE__), __STACKTRACE__}}
+
+            :exit, reason ->
+              {:error, reason}
+
+            :throw, value ->
+              {:error, {{:nocatch, value}, __STACKTRACE__}}
+          end
         end)
       end
 
